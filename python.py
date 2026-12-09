@@ -5,18 +5,23 @@ import os
 import pytz
 import time
 
+# --- CONFIGURATION ---
 API_KEY = os.environ.get("APIKEY")
 if not API_KEY:
     raise ValueError("Error: APIKEY environment variable is missing.")
 
 ist = pytz.timezone('Asia/Kolkata')
-MASTER_CSV = "Noida_Sector_Traffic_Data.csv"
 
+# Update the filename for each sector (e.g., "Sector_19_Traffic_Data.csv")
+MASTER_CSV = "Sector_XX_Traffic_Data.csv"
+
+# Central Origin for Commute Route Analysis (change only if needed)
 ORIGIN_NAME = "DPS GBN (Sec 132)"
 ORIGIN_COORD = "28.5020,77.3620"
 
+# Paste your sector's locations below using the format shown
 LOCATIONS = [
-    {"name": "Location 1", "lat": 28.552244713352895, "lon": 77.26400413829616},
+   {"name": "Location 1", "lat": 28.552244713352895, "lon": 77.26400413829616},
     {"name": "Location 2", "lat": 28.542579591228193, "lon": 77.37104748145345},
     {"name": "Location 3", "lat": 28.581365239003425, "lon": 77.30352246913753},
     {"name": "Location 4", "lat": 28.572299405577013, "lon": 77.32268573994845},
@@ -172,4 +177,55 @@ for loc in LOCATIONS:
         f"?key={API_KEY}&bbox={bbox}&fields={fields}&language=en-GB&t=1111"
     )
     try:
-        inc_resp = requests.get(incident
+        inc_resp = requests.get(incident_url, timeout=10).json()
+        incidents = inc_resp.get("incidents", [])
+
+        categories, magnitudes, descriptions = [], [], []
+        from_streets, to_streets, roads = [], [], []
+        total_inc_delay = 0
+        total_inc_length = 0
+
+        for inc in incidents:
+            props = inc.get("properties", {})
+            cat_code = props.get("iconCategory", 0)
+            mag_code = props.get("magnitudeOfDelay", 0)
+
+            categories.append(ICON_CATEGORY_MAP.get(cat_code, str(cat_code)))
+            magnitudes.append(MAGNITUDE_MAP.get(mag_code, str(mag_code)))
+
+            if props.get("from"):
+                from_streets.append(props["from"])
+            if props.get("to"):
+                to_streets.append(props["to"])
+            if props.get("roadNumbers"):
+                roads.extend(props["roadNumbers"])
+
+            total_inc_delay += props.get("delay") or 0
+            total_inc_length += props.get("length") or 0
+
+            for ev in props.get("events", []):
+                if ev.get("description"):
+                    descriptions.append(ev["description"])
+
+        record.update({
+            "Incident_Count": len(incidents),
+            "Incident_Categories": " | ".join(categories) if categories else "None",
+            "Incident_Magnitudes": " | ".join(magnitudes) if magnitudes else "None",
+            "Incident_Descriptions": " | ".join(set(descriptions)) if descriptions else "None",
+            "Incident_Total_Delay_sec": total_inc_delay,
+            "Incident_Total_Length_m": total_inc_length,
+            "Incident_From_Locations": " | ".join(from_streets) if from_streets else "None",
+            "Incident_To_Locations": " | ".join(to_streets) if to_streets else "None",
+            "Incident_Road_Numbers": ", ".join(set(roads)) if roads else "None"
+        })
+    except Exception as e:
+        print(f"[Incident Error] {loc['name']}: {e}")
+
+    batch_records.append(record)
+    time.sleep(0.5)
+
+if batch_records:
+    df_batch = pd.DataFrame(batch_records).reindex(columns=COLUMNS)
+    file_exists = os.path.exists(MASTER_CSV)
+    df_batch.to_csv(MASTER_CSV, mode='a', header=not file_exists, index=False, lineterminator='\n')
+    print(f"Successfully appended {len(batch_records)} rows (Run {run_number}) to {MASTER_CSV}.")
